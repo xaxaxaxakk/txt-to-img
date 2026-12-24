@@ -1,3 +1,4 @@
+import {parseHighlights} from "./highlight-text.js";
 import {buildSmoothGradientCSS, enableMarkdown, escapeCSSURL, escapeHTML, toRGBA} from "./render-utils.js";
 
 export function mapHtmlStrokeWidth(value) {
@@ -79,7 +80,14 @@ export function buildSpanStyle(span, settings, defaultSettings) {
 }
 
 export function renderMarkdownHTML(text, settings, deps) {
-    const lines = String(text || "").split(/\n/);
+    const {plain, marks} = parseHighlights(text, settings.setHighlighterTags);
+    const lines = plain.split("\n");
+    let nextLineStart = 0;
+    const lineStarts = lines.map((line) => {
+        const start = nextLineStart;
+        nextLineStart += line.length + 1;
+        return start;
+    });
     const htmlFontFace = deps.getHtmlFontFace(settings);
     const indentHTML = settings.textIndent ? `<span style="display:inline-block !important;width:1em !important;height:0 !important;"></span>` : "";
     const mdOptions = {
@@ -88,8 +96,8 @@ export function renderMarkdownHTML(text, settings, deps) {
         setHighlighterTags: settings.setHighlighterTags || [],
         globalFontSize: deps.getActiveFontSize(settings),
     };
-    const renderLineHTML = (lineText, isBlockquoteLine = false) => {
-        let spans = enableMarkdown(lineText, mdOptions);
+    const renderLineHTML = (lineText, start, isBlockquoteLine = false) => {
+        let spans = enableMarkdown(lineText, {...mdOptions, marks: marks.slice(start, start + lineText.length)});
         if (isBlockquoteLine) {
             spans = spans.map((span) => ({...span, isBlockquote: true}));
         }
@@ -129,18 +137,18 @@ export function renderMarkdownHTML(text, settings, deps) {
             while (j < lines.length) {
                 const m = lines[j].match(/^\s*>\s?(.*)$/);
                 if (!m) break;
-                quoteLines.push(m[1] ?? "");
+                quoteLines.push({text: m[1] ?? "", start: lineStarts[j] + lines[j].length - (m[1] ?? "").length});
                 j++;
             }
             const fontColor = settings.blockquoteFontColor || deps.defaultSettings.blockquoteFontColor;
             const borderColor = settings.blockquoteBorderColor || deps.defaultSettings.blockquoteBorderColor;
             const bgColor = toRGBA(settings.blockquoteBgColor || deps.defaultSettings.blockquoteBgColor, 0.3);
-            const quoteHTML = quoteLines.map((quoteLine) => `<div style="margin:0 !important;">${renderLineHTML(quoteLine, true)}</div>`).join("");
+            const quoteHTML = quoteLines.map((quoteLine) => `<div style="margin:0 !important;">${renderLineHTML(quoteLine.text, quoteLine.start, true)}</div>`).join("");
             htmlLines.push(`<div class="blockquote" style="width:auto !important;color:${fontColor} !important;-webkit-text-fill-color:${fontColor} !important;border-radius:5px !important;border-left:5px solid ${borderColor} !important;padding:8px !important;background:${bgColor} !important;-webkit-backdrop-filter:blur(10px) !important;backdrop-filter:blur(10px) !important;margin:8px 0 !important;"><div style="display:flex !important;flex-direction:column !important;gap:0 !important;margin:0 !important;">${quoteHTML}</div></div>`);
             i = j - 1;
             continue;
         }
-        htmlLines.push(`${trimmedLine ? indentHTML : ""}${renderLineHTML(line)}`);
+        htmlLines.push(`${trimmedLine ? indentHTML : ""}${renderLineHTML(line, lineStarts[i])}`);
     }
 
     return htmlLines.join("\n");

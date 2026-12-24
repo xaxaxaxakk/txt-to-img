@@ -9,7 +9,7 @@ export function setupMobileEditor(options = {}) {
     const replaceButton = document.getElementById("tti_open_replace_modal");
     const lengthBadge = document.getElementById("tti_text_length_badge");
     const textModal = document.getElementById("tti_text_modal_backdrop");
-    const mobileMoves = [[replaceButton, textModal?.querySelector(".text-field-buttons")], [lengthBadge, textModal?.querySelector("header > div")], ...Array.from(controls.querySelectorAll("#image-style > section"), (section) => [section, controls.querySelector("#background")])]
+    const mobileMoves = [[replaceButton, textModal?.querySelector(".text-field-buttons")], [lengthBadge, textModal?.querySelector("header > div")], [controls.querySelector(".background-picker"), controls.querySelector("#background-image")]]
         .filter(([node, destination]) => node && destination)
         .map(([node, destination]) => {
             const anchor = document.createComment("desktop control position");
@@ -63,6 +63,7 @@ export function setupMobileEditor(options = {}) {
     let category = "font";
     let state = "closed";
     let otherTab = "footer";
+    let backgroundTab = "background-image";
     const positions = {};
     const titles = {font: "글꼴", background: "배경", other: "기타 설정"};
     const toolButton = (key) => bar.querySelector(`[data-mobile-tool="${key}"]`);
@@ -115,7 +116,10 @@ export function setupMobileEditor(options = {}) {
             if (media.matches) destination.append(node);
             else anchor.after(node);
         }
-        if (!media.matches) closeSaveMenu();
+        if (!media.matches) {
+            closeSaveMenu();
+            scroll.querySelector('[data-tab="background-image"].active ~ [data-tab="background"]')?.click();
+        }
         root.dataset.mobileSheet = state;
         root.dataset.mobileCategory = category;
         controls.inert = media.matches && state === "closed";
@@ -137,17 +141,25 @@ export function setupMobileEditor(options = {}) {
         state = state === "expanded" ? "half" : "expanded";
         sync();
     }
+    function getBackgroundTab() {
+        return scroll.querySelector(`[data-tab="${backgroundTab}"]`)?.classList.contains("sb-mode-hidden") ? "background" : backgroundTab;
+    }
+    function activateCategoryTab() {
+        const lastBackgroundTab = backgroundTab;
+        const tab =
+            category === "font" ? "text-style"
+            : category === "background" ? getBackgroundTab()
+            : otherTab;
+        scroll.querySelector(`[data-tab="${tab}"]`)?.click();
+        backgroundTab = lastBackgroundTab;
+    }
     function selectCategory(key) {
         closeSaveMenu();
         positions[category] = scroll.scrollTop;
         if (category === key && state !== "closed") return close();
         category = key;
         state = "half";
-        const tab =
-            key === "font" ? "text-style"
-            : key === "background" ? "background"
-            : otherTab;
-        scroll.querySelector(`[data-tab="${tab}"]`)?.click();
+        activateCategoryTab();
         sync();
         scroll.scrollTop = positions[category] || 0;
     }
@@ -176,7 +188,11 @@ export function setupMobileEditor(options = {}) {
     });
     scroll.addEventListener("click", (event) => {
         const tab = event.target.closest("[data-tab]")?.dataset.tab;
-        if (tab && !["text-style", "background"].includes(tab)) otherTab = tab;
+        if (["background-image", "background", "image-style"].includes(tab)) {
+            if (!media.matches) return;
+            backgroundTab = tab;
+            scroll.scrollTop = 0;
+        } else if (tab && tab !== "text-style") otherTab = tab;
     });
     header.querySelector(".tti-mobile-close").addEventListener("click", close);
     header.querySelector(".tti-mobile-expand").addEventListener("click", toggleSize);
@@ -204,7 +220,7 @@ export function setupMobileEditor(options = {}) {
             controls.classList.add("tti-dragging");
         }
         if (drag.moved) {
-            const nextHeight = Math.max(0, Math.min(drag.bodyHeight * 0.9, drag.startHeight - dy));
+            const nextHeight = Math.max(0, Math.min(drag.bodyHeight - 10, drag.startHeight - dy));
             controls.style.height = `${nextHeight}px`;
         }
     });
@@ -219,7 +235,7 @@ export function setupMobileEditor(options = {}) {
         if (cancelled) return;
         suppressClick = moved || Math.abs(distance) > 30;
         if (!suppressClick) return;
-        if (finalRatio > 0.65 || (distance < -40 && state === "half")) {
+        if (finalRatio > (state === "expanded" ? 0.85 : 0.65) || (distance < -40 && state === "half")) {
             state = "expanded";
             sync();
         } else if (finalRatio < 0.24 || (distance > 60 && state === "half")) {
@@ -237,7 +253,7 @@ export function setupMobileEditor(options = {}) {
     });
     let stageTap = null;
     stage.addEventListener("pointerdown", (event) => {
-        if (!media.matches || state === "closed") return;
+        if (!media.matches || state === "closed" || root.classList.contains("tti-paint-mode")) return;
         if (event.target.closest(".tti-preview-arrow, .download-btn, .html-render-preview")) return;
         stageTap = {x: event.clientX, y: event.clientY};
     });
@@ -260,19 +276,46 @@ export function setupMobileEditor(options = {}) {
         }
         if (event.key === "Escape" && media.matches && state !== "closed" && !document.querySelector(".tti-modal-backdrop.open")) close();
     });
-    media.addEventListener("change", sync);
+    media.addEventListener("change", () => {
+        sync();
+        if (media.matches && state !== "closed") activateCategoryTab();
+    });
     const fit = () => {
         const space = Math.max(0, stage.clientHeight - 30);
         root.style.setProperty("--tti-mobile-preview-height", `${space}px`);
     };
     new ResizeObserver(fit).observe(stage);
+    const textEditor = document.getElementById("tti_rich_text_editor");
+    const fullHeights = {};
+    let lastHeight = 0;
+    const revealCaret = () => {
+        const selection = window.getSelection();
+        if (!selection?.rangeCount || !textEditor.contains(selection.focusNode)) return;
+        const range = document.createRange();
+        range.setStart(selection.focusNode, Math.max(0, selection.focusOffset - 1));
+        range.setEnd(selection.focusNode, selection.focusOffset);
+        const caret = Array.from(range.getClientRects()).pop();
+        if (!caret) return;
+        const box = textEditor.getBoundingClientRect();
+        if (caret.bottom > box.bottom - 14) textEditor.scrollTop += caret.bottom - box.bottom + 14;
+        else if (caret.top < box.top + 14) textEditor.scrollTop -= box.top + 14 - caret.top;
+    };
     const syncViewportHeight = () => {
         const vv = window.visualViewport;
         const height = vv ? vv.height : window.innerHeight;
         document.documentElement.style.setProperty("--tti-vvh", `${Math.round(height)}px`);
+        document.documentElement.style.setProperty("--tti-vvt", `${Math.round(vv?.offsetTop || 0)}px`);
+        if (!textModal || !textEditor) return;
+        const width = window.innerWidth;
+        fullHeights[width] = Math.max(fullHeights[width] || 0, window.innerHeight, height);
+        const keyboardOpen = media.matches && document.activeElement === textEditor && fullHeights[width] - height > 150;
+        textModal.classList.toggle("tti-keyboard-open", keyboardOpen);
+        if (keyboardOpen && height !== lastHeight) requestAnimationFrame(revealCaret);
+        lastHeight = height;
     };
     if (window.visualViewport) {
         window.visualViewport.addEventListener("resize", syncViewportHeight);
+        window.visualViewport.addEventListener("scroll", syncViewportHeight);
     }
     window.addEventListener("resize", syncViewportHeight);
     syncViewportHeight();

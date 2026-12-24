@@ -157,61 +157,73 @@ function selectParticle(particle, ending) {
     return rule.withJong;
 }
 
+function applyEdits(state, edits) {
+    let text = "";
+    const starts = [];
+    const ends = [];
+    let cursor = 0;
+    const keep = (end) => {
+        text += state.text.slice(cursor, end);
+        for (let i = cursor; i < end; i++) {
+            starts.push(state.starts[i]);
+            ends.push(state.ends[i]);
+        }
+    };
+    edits.forEach((edit) => {
+        keep(edit.from);
+        text += edit.text;
+        for (let i = 0; i < edit.text.length; i++) {
+            starts.push(state.starts[edit.from]);
+            ends.push(state.ends[edit.to - 1]);
+        }
+        cursor = edit.to;
+    });
+    keep(state.text.length);
+    return {text, starts, ends};
+}
+
 function replaceString(text, original, replacement, letterCase, unitControl) {
     const origLen = original.length;
     const origLower = letterCase ? original : original.toLowerCase();
     const containSymbols = /[^\wa-zA-Z]/.test(original);
-    let result = "";
+    const edits = [];
 
-    for (let i = 0; i < text.length; i++) {
-        if (i <= text.length - origLen) {
-            const slice = text.slice(i, i + origLen);
-            if (letterCase ? slice === original : slice.toLowerCase() === origLower) {
-                const isStartBoundary = i === 0 || SPECIAL_CHAR_RE.test(text[i - 1]);
-                const endPos = i + origLen;
-                const nextChar = text[endPos] || "";
+    for (let i = 0; i <= text.length - origLen; i++) {
+        const slice = text.slice(i, i + origLen);
+        if (letterCase ? slice !== original : slice.toLowerCase() !== origLower) continue;
+        const isStartBoundary = i === 0 || SPECIAL_CHAR_RE.test(text[i - 1]);
+        const endPos = i + origLen;
+        const nextChar = text[endPos] || "";
 
-                if (!unitControl || containSymbols || (isStartBoundary && (endPos === text.length || SPECIAL_CHAR_RE.test(nextChar) || !/[a-zA-Z0-9]/.test(nextChar)))) {
-                    result += replacement;
-                    i = endPos - 1;
-                    continue;
-                }
-            }
+        if (!unitControl || containSymbols || (isStartBoundary && (endPos === text.length || SPECIAL_CHAR_RE.test(nextChar) || !/[a-zA-Z0-9]/.test(nextChar)))) {
+            edits.push({from: i, to: endPos, text: replacement});
+            i = endPos - 1;
         }
-        result += text[i];
     }
 
-    return result;
+    return edits;
 }
 
 function findKoreanWord(text, originalWord, replacementWord, unitControl) {
     const origLen = originalWord.length;
-    let result = "";
+    const edits = [];
 
-    for (let i = 0; i < text.length; i++) {
-        if (i <= text.length - origLen && text.slice(i, i + origLen) === originalWord) {
-            const endPos = i + origLen;
-            if (!unitControl) {
-                result += replacementWord;
-                i = endPos - 1;
-                continue;
-            }
-            const isStartBoundary = i === 0 || SPECIAL_CHAR_RE.test(text[i - 1]);
-            const nextChar = text[endPos] || "";
-            const isEndBoundary = endPos === text.length || SPECIAL_CHAR_RE.test(nextChar) || !/[가-힣0-9]/.test(nextChar);
-            if (isStartBoundary && isEndBoundary) {
-                result += replacementWord;
-                i = endPos - 1;
-                continue;
-            }
+    for (let i = 0; i <= text.length - origLen; i++) {
+        if (text.slice(i, i + origLen) !== originalWord) continue;
+        const endPos = i + origLen;
+        const isStartBoundary = i === 0 || SPECIAL_CHAR_RE.test(text[i - 1]);
+        const nextChar = text[endPos] || "";
+        const isEndBoundary = endPos === text.length || SPECIAL_CHAR_RE.test(nextChar) || !/[가-힣0-9]/.test(nextChar);
+        if (!unitControl || (isStartBoundary && isEndBoundary)) {
+            edits.push({from: i, to: endPos, text: replacementWord});
+            i = endPos - 1;
         }
-        result += text[i];
     }
 
-    return result;
+    return edits;
 }
 
-export function replaceWordsWithRules(inputText, rules, options = {}) {
+export function mapReplacedWords(inputText, rules, options = {}) {
     const {letterCase = false, unitControl = false} = options;
     const wordGroup = (Array.isArray(rules) ? rules : [])
         .filter((rule) => rule && rule.enabled)
@@ -221,12 +233,11 @@ export function replaceWordsWithRules(inputText, rules, options = {}) {
         }))
         .filter((group) => group.original);
 
-    if (wordGroup.length === 0) {
-        return String(inputText ?? "");
-    }
+    const source = String(inputText ?? "");
+    let state = {text: source, starts: Array.from({length: source.length}, (_, i) => i), ends: Array.from({length: source.length}, (_, i) => i + 1)};
+    if (wordGroup.length === 0) return state;
 
-    let text = String(inputText ?? "");
-    const tokens = wordGroup.map((_, index) => `\uE000TTI_REP_${index}\uE001`);
+    const tokens = wordGroup.map((_, index) => String.fromCharCode(0xe000 + index));
 
     const targets = [];
     wordGroup.forEach((group, ruleIndex) => {
@@ -243,9 +254,9 @@ export function replaceWordsWithRules(inputText, rules, options = {}) {
 
     for (const {origWord, token} of targets) {
         if (/[ㄱ-ㅎㅏ-ㅣ가-힣]/.test(origWord)) {
-            text = findKoreanWord(text, origWord, token, unitControl);
+            state = applyEdits(state, findKoreanWord(state.text, origWord, token, unitControl));
         } else {
-            text = replaceString(text, origWord, token, letterCase, unitControl);
+            state = applyEdits(state, replaceString(state.text, origWord, token, letterCase, unitControl));
         }
     }
 
@@ -254,21 +265,30 @@ export function replaceWordsWithRules(inputText, rules, options = {}) {
         const token = tokens[i];
         const ending = analyzeWordEnding(replacementText);
 
+        const edits = [];
         if (ending.isEmpty) {
             const deleteRegex = new RegExp(`([ \\t]*)${escapeRegExp(token)}(${WRAPPER_BETWEEN_SOURCE})(?:(${PARTICLE_ALT_SOURCE})${PARTICLE_BOUNDARY_SOURCE})?([ \\t]*)`, "g");
-            text = text.replace(deleteRegex, (_, lead, wrapper, _particle, trail) => {
-                if (wrapper) return `${lead}${wrapper}${trail}`;
-                if (lead && trail) return " ";
-                return "";
-            });
+            for (const match of state.text.matchAll(deleteRegex)) {
+                const [whole, lead, wrapper, particle = "", trail] = match;
+                const from = match.index + lead.length;
+                const to = match.index + whole.length;
+                if (wrapper) {
+                    edits.push({from, to: from + token.length, text: ""});
+                    if (particle) edits.push({from: to - trail.length - particle.length, to: to - trail.length, text: ""});
+                } else {
+                    edits.push({from: match.index, to, text: lead && trail ? " " : ""});
+                }
+            }
         } else {
             const regex = new RegExp(`${escapeRegExp(token)}(${WRAPPER_BETWEEN_SOURCE})(?:(${PARTICLE_ALT_SOURCE})${PARTICLE_BOUNDARY_SOURCE})?`, "g");
-            text = text.replace(regex, (_, wrapper, particle) => {
-                if (!particle) return replacementText + (wrapper || "");
-                return replacementText + (wrapper || "") + selectParticle(particle, ending);
-            });
+            for (const match of state.text.matchAll(regex)) {
+                const [whole, wrapper, particle] = match;
+                edits.push({from: match.index, to: match.index + token.length, text: replacementText});
+                if (particle) edits.push({from: match.index + token.length + wrapper.length, to: match.index + whole.length, text: selectParticle(particle, ending)});
+            }
         }
+        state = applyEdits(state, edits);
     }
 
-    return text;
+    return state;
 }

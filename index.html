@@ -42,7 +42,21 @@
             <div class="refresh-preview" title="미리보기 새로고침">
               <i class="fa-solid fa-arrows-rotate"></i>
             </div>
+            <button type="button" id="tti_preview_pen" class="tti-preview-pen" title="미리보기에서 형광펜 칠하기" aria-label="미리보기에서 형광펜 칠하기" aria-pressed="false">
+              <i class="fa-solid fa-highlighter"></i>
+            </button>
           </h4>
+          <div id="tti_preview_pen_bar" class="tti-highlight-float tti-preview-pen-bar has-selection" role="toolbar" aria-label="미리보기 형광펜" hidden>
+            <div class="tti-highlight-color-control">
+              <div class="tti-highlight-palette"></div>
+            </div>
+            <button type="button" class="tti-highlight-action" data-pen-undo title="되돌리기" aria-label="되돌리기">
+              <i class="fa-solid fa-rotate-left"></i>
+            </button>
+            <button type="button" class="tti-highlight-action danger" data-pen-erase aria-pressed="false">
+              <i class="fa-solid fa-eraser"></i><span>제거</span>
+            </button>
+          </div>
           <div class="tti-preview-stage">
             <div id="image_preview_container" class="image-preview"></div>
             <button type="button" class="tti-preview-arrow previous" aria-label="이전 이미지">
@@ -78,18 +92,6 @@
             </div>
           </section>
 
-          <!-- 배경 피커 -->
-          <section class="background-picker" data-sb-hide>
-            <label for="bg_image_upload" class="background-camera" title="이미지 업로드" data-html-hide="upload_file">
-              <i class="fa-solid fa-camera-retro"></i>
-            </label>
-            <input type="file" id="bg_image_upload" accept="image/*" style="display: none" data-html-hide="upload_file" />
-            <div class="background-scroll">
-              <div id="custom_background_gallery" class="background-gallery"></div>
-              <div id="background_image_gallery" class="background-gallery"></div>
-            </div>
-          </section>
-
           <!-- 프리셋 -->
           <section class="tti-control-section preset-section">
             <h3>프리셋</h3>
@@ -120,7 +122,11 @@
           <nav class="tab-container" role="tablist">
             <button class="tab-btn" data-tab="text-style"><i class="fa-solid fa-font"></i><span>글자</span></button>
             <button class="tab-btn" data-tab="custom-highlighter"><i class="fa-solid fa-highlighter"></i><span>형광펜</span></button>
-            <button class="tab-btn" data-tab="background"><i class="fa-solid fa-image"></i><span>배경</span></button>
+            <button class="tab-btn tti-mobile-only" data-tab="background-image" data-sb-hide><i class="fa-solid fa-image"></i><span>이미지</span></button>
+            <button class="tab-btn" data-tab="background">
+              <i class="fa-solid fa-image tti-pc-only"></i><span class="tti-pc-only">배경</span>
+              <i class="fa-solid fa-crop-simple tti-mobile-only"></i><span class="tti-mobile-only"><span data-html-hide="ratio">비율·</span>색상</span>
+            </button>
             <button class="tab-btn" data-tab="image-style" data-sb-hide><i class="fa-solid fa-droplet"></i><span>보정</span></button>
             <button class="tab-btn" data-tab="footer"><i class="fa-solid fa-tags"></i><span>표시</span></button>
           </nav>
@@ -238,7 +244,19 @@
           </div>
 
           <!-- ---------- 배경 ---------- -->
+          <div id="background-image" class="tab-content"></div>
           <div id="background" class="tab-content">
+            <section class="background-picker" data-sb-hide>
+              <div class="background-scroll">
+                <label for="bg_image_upload" class="background-camera" title="이미지 업로드" data-html-hide="upload_file">
+                  <i class="fa-solid fa-camera-retro"></i>
+                </label>
+                <input type="file" id="bg_image_upload" accept="image/*" style="display: none" data-html-hide="upload_file" />
+                <div id="custom_background_gallery" class="background-gallery"></div>
+                <div id="background_image_gallery" class="background-gallery"></div>
+              </div>
+            </section>
+
             <section class="tti-control-section" data-html-hide="ratio" data-sb-hide>
               <h3>비율</h3>
               <div class="ratio-control">

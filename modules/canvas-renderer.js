@@ -1,3 +1,4 @@
+import {parseHighlights} from "./highlight-text.js";
 import {addSmoothGradientStops, enableMarkdown} from "./render-utils.js";
 
 const MAX_IMAGE_CACHE = 24;
@@ -38,9 +39,10 @@ export function loadImageCached(src) {
     return promise;
 }
 
-export function revokePreviewObjectURLs() {
-    activeObjectURLs.forEach((url) => URL.revokeObjectURL(url));
-    activeObjectURLs.clear();
+export function revokePreviewObjectURLs(urls = [...activeObjectURLs]) {
+    urls.forEach((url) => {
+        if (activeObjectURLs.delete(url)) URL.revokeObjectURL(url);
+    });
 }
 
 function createTrackedObjectURL(blob) {
@@ -213,7 +215,9 @@ export function wrappingTexts(text, mode = "word", deps) {
     let lastFont = "";
     ctx.letterSpacing = spacingStr;
 
-    const lines = text.split(/\n/);
+    const {plain, marks} = parseHighlights(text, settings.setHighlighterTags);
+    const lines = plain.split("\n");
+    let nextLineStart = 0;
     const mdOptions = {
         allowHeading: true,
         isHtmlMode: deps.isHtmlModeEnabled(),
@@ -222,6 +226,8 @@ export function wrappingTexts(text, mode = "word", deps) {
     };
 
     lines.forEach((lineText) => {
+        const lineStart = nextLineStart;
+        nextLineStart += lineText.length + 1;
         const trimmedLine = lineText.trim();
         const isHrLine = /^-{3,}$/.test(trimmedLine) || /^<hr\s*\/?>$/i.test(trimmedLine);
         const isBlank = trimmedLine === "";
@@ -265,12 +271,13 @@ export function wrappingTexts(text, mode = "word", deps) {
         }
 
         const wrapLine = [];
-        const spans = enableMarkdown(lineText, mdOptions);
+        const spans = enableMarkdown(lineText, {...mdOptions, marks: marks.slice(lineStart, lineStart + lineText.length), offset: lineStart});
+        const units = [];
         let currentLine = [];
         let currentLineWidth = 0;
 
         spans.forEach((span) => {
-            const units = mode === "word" ? span.text.match(/\S+\s*|\s+/g) || [] : Array.from(span.text);
+            const unitTexts = mode === "word" ? span.text.match(/\S+\s*|\s+/g) || [] : Array.from(span.text);
             const fontWeight = span.bold ? "bold" : settings.fontWeight;
             const fontStyle = span.italic ? "italic" : "normal";
             const fontFamily = span.fontFamily && span.fontFamily !== "useGlobal" ? span.fontFamily : settings.fontFamily;
@@ -281,59 +288,64 @@ export function wrappingTexts(text, mode = "word", deps) {
                 lastFont = fontStr;
             }
 
-            units.forEach((unit) => {
-                if (mode === "char" && (unit === " " || unit === "\t") && currentLine.length === 0) return;
-
-                const unitWidth = ctx.measureText(unit).width;
-                const availableWidth = maxWidth - (wrapLine.length === 0 ? indentSize : 0);
-
-                if (currentLineWidth + unitWidth <= availableWidth) {
-                    currentLine.push({
-                        text: unit,
-                        bold: span.bold,
-                        italic: span.italic,
-                        strikethrough: span.strikethrough,
-                        underline: span.underline,
-                        fontColor: span.fontColor,
-                        bgColor: span.bgColor,
-                        fontFamily: span.fontFamily,
-                        fontSize: span.fontSize,
-                        strokeWidth: span.strokeWidth,
-                        quote: span.quote,
-                    });
-                    currentLineWidth += unitWidth;
-                } else {
-                    if (currentLine.length) {
-                        if (mode === "word") {
-                            wrapLine.push(currentLine);
-                        } else {
-                            wrapLine.push({
-                                spans: currentLine,
-                                softBreak: true,
-                            });
-                        }
-                    }
-
-                    const nextText = unit.trimStart();
-                    currentLine = [
-                        {
-                            text: nextText,
-                            bold: span.bold,
-                            italic: span.italic,
-                            strikethrough: span.strikethrough,
-                            underline: span.underline,
-                            fontColor: span.fontColor,
-                            bgColor: span.bgColor,
-                            fontFamily: span.fontFamily,
-                            fontSize: span.fontSize,
-                            strokeWidth: span.strokeWidth,
-                            quote: span.quote,
-                        },
-                    ];
-                    currentLineWidth = nextText === unit ? unitWidth : nextText ? ctx.measureText(nextText).width : 0;
-                }
+            let start = span.start;
+            unitTexts.forEach((unit, unitIndex) => {
+                units.push({
+                    text: unit,
+                    width: ctx.measureText(unit).width,
+                    start,
+                    span,
+                    joined: mode === "word" && unitIndex === 0 && span.joined && !(/\s$/.test(units[units.length - 1]?.text) && /^\S/.test(unit)),
+                });
+                start += unit.length;
             });
         });
+
+        const toLineSpan = ({text, start, span}) => ({
+            text,
+            bold: span.bold,
+            italic: span.italic,
+            strikethrough: span.strikethrough,
+            underline: span.underline,
+            fontColor: span.fontColor,
+            bgColor: span.bgColor,
+            fontFamily: span.fontFamily,
+            fontSize: span.fontSize,
+            strokeWidth: span.strokeWidth,
+            quote: span.quote,
+            start,
+        });
+
+        for (let index = 0; index < units.length; ) {
+            const word = [units[index++]];
+            while (units[index]?.joined) word.push(units[index++]);
+            const unit = word[0];
+            if (mode === "char" && (unit.text === " " || unit.text === "\t") && currentLine.length === 0) continue;
+
+            const wordWidth = word.reduce((sum, part) => sum + part.width, 0);
+            const availableWidth = maxWidth - (wrapLine.length === 0 ? indentSize : 0);
+
+            if (currentLineWidth + wordWidth <= availableWidth) {
+                currentLine.push(...word.map(toLineSpan));
+                currentLineWidth += wordWidth;
+                continue;
+            }
+            if (currentLine.length) {
+                if (mode === "word") {
+                    wrapLine.push(currentLine);
+                } else {
+                    wrapLine.push({
+                        spans: currentLine,
+                        softBreak: true,
+                    });
+                }
+            }
+
+            const nextText = unit.text.trimStart();
+            const nextUnit = {...unit, text: nextText, start: unit.start + unit.text.length - nextText.length};
+            currentLine = [nextUnit, ...word.slice(1)].map(toLineSpan);
+            currentLineWidth = nextText === unit.text ? wordWidth : 0;
+        }
 
         if (currentLine.length) {
             if (mode === "word") {
@@ -433,6 +445,7 @@ export function generateTextImage(chunk, index, deps) {
     ctx.textRendering = "geometricPrecision";
     ctx.lineJoin = "round";
     ctx.miterLimit = 2;
+    const textBoxes = [];
 
     const drawText = () => {
         const strokeWidth = parseFloat(settings.strokeWidth) || 0;
@@ -476,6 +489,7 @@ export function generateTextImage(chunk, index, deps) {
 
             if (drawMode === "both" || drawMode === "text") {
                 setFont(span);
+                if (span.text && span.start !== undefined) textBoxes.push({text: span.text, start: span.start, x, y: yPos, width: textWidth, font: ctx.font, fontSize: setFontSize});
 
                 let currentStrokeWidth = strokeWidth;
                 if (span.strokeWidth !== undefined && span.strokeWidth !== null) {
@@ -882,6 +896,7 @@ export function generateTextImage(chunk, index, deps) {
     if (isFullSize) $img.addClass("full");
     $preview.data("ttiReady", readyPromise);
     $preview.data("ttiGetBlob", getBlob);
+    $preview.data("ttiTextLayout", {boxes: textBoxes, letterSpacing: spacingStr});
     $scrollWrap.append($img);
     $preview.append($scrollWrap, $downloadBtn);
     return $preview;

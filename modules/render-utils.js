@@ -1,5 +1,8 @@
-export function enableMarkdown(text, options = {}) {
-    const {allowHeading = true, isHtmlMode = false, setHighlighterTags = [], globalFontSize = 38} = options;
+import {forEachHighlightRun, parseHighlights} from "./highlight-text.js";
+
+const QUOTE_PAIRS = {'"': '"', "“": "”", "「": "」", "『": "』"};
+
+function parseMarkdownSpans(sourceText, base) {
     const spans = [];
     let currentText = "";
     let bold = false;
@@ -7,11 +10,82 @@ export function enableMarkdown(text, options = {}) {
     let strikethrough = false;
     let underline = false;
     let i = 0;
+    const flush = () => {
+        if (currentText) spans.push({text: currentText, bold, italic, strikethrough, underline, fontColor: null, bgColor: null, fontFamily: null, start: base + i - currentText.length});
+        currentText = "";
+    };
+
+    while (i < sourceText.length) {
+        const openChar = sourceText[i];
+        const closeChar = QUOTE_PAIRS[openChar];
+        const closeIndex = closeChar ? sourceText.indexOf(closeChar, i + 1) : -1;
+        if (closeIndex !== -1) {
+            flush();
+            const quoteMark = {bold, italic, strikethrough, underline, fontColor: null, bgColor: null, fontFamily: null, quote: true};
+            spans.push({...quoteMark, text: openChar, start: base + i});
+            parseMarkdownSpans(sourceText.slice(i + 1, closeIndex), base + i + 1).forEach((innerSpan) => spans.push({...innerSpan, quote: true}));
+            spans.push({...quoteMark, text: closeChar, start: base + closeIndex});
+            i = closeIndex + 1;
+            continue;
+        }
+        if (sourceText.slice(i, i + 3) === "***") {
+            flush();
+            bold = !bold;
+            italic = !italic;
+            i += 3;
+        } else if (sourceText.slice(i, i + 2) === "**") {
+            flush();
+            bold = !bold;
+            i += 2;
+        } else if (sourceText.slice(i, i + 2) === "__") {
+            flush();
+            underline = !underline;
+            i += 2;
+        } else if (sourceText.slice(i, i + 2) === "~~") {
+            flush();
+            strikethrough = !strikethrough;
+            i += 2;
+        } else if (openChar === "*") {
+            flush();
+            italic = !italic;
+            i++;
+        } else {
+            currentText += openChar;
+            i++;
+        }
+    }
+
+    flush();
+    return spans;
+}
+
+function applyHighlightMarks(spans, marks) {
+    return spans.flatMap((span) => {
+        const parts = [];
+        forEachHighlightRun(span.text, marks.slice(span.start, span.start + span.text.length), (text, mark, from) => {
+            const part = {...span, text, start: span.start + from, joined: from > 0};
+            if (mark && !mark.missing) {
+                part.fontColor = mark.useTagFontColor ? mark.fontColor : null;
+                part.bgColor = mark.useTagBgColor ? mark.bgColor : null;
+                part.fontFamily = mark.fontFamily || null;
+                part.htmlFontFamily = mark.htmlFontFamily || null;
+                part.fontSize = mark.useTagFontSize ? mark.fontSize || null : null;
+                part.strokeWidth = mark.strokeWidth || null;
+            }
+            parts.push(part);
+        });
+        return parts;
+    });
+}
+
+export function enableMarkdown(text, options = {}) {
+    const {allowHeading = true, isHtmlMode = false, setHighlighterTags = [], globalFontSize = 38, offset = 0} = options;
+    const {plain, marks} = options.marks ? {plain: text, marks: options.marks} : parseHighlights(text, setHighlighterTags);
     let headingSizeBonus = 0;
-    let sourceText = text;
+    let sourceText = plain;
 
     if (allowHeading) {
-        const headingMatch = text.match(/^\s*(#{1,3})\s+(.+)$/);
+        const headingMatch = plain.match(/^\s*(#{1,3})\s+(.+)$/);
         if (headingMatch) {
             const hashCount = headingMatch[1].length;
             const baseHeadingBonus = (4 - hashCount) * 2;
@@ -20,115 +94,11 @@ export function enableMarkdown(text, options = {}) {
         }
     }
 
-    const tagMap = {};
-    const quotePairs = {'"': '"', "“": "”", "「": "」", "『": "』"};
-    setHighlighterTags.forEach((tag) => {
-        if (tag.name) tagMap[tag.name.toLowerCase()] = tag;
-    });
-
-    while (i < sourceText.length) {
-        if (sourceText[i] === "<") {
-            const tagMatch = sourceText.slice(i).match(/^<(\w+)>/);
-            if (tagMatch && tagMap[tagMatch[1].toLowerCase()]) {
-                const tagName = tagMatch[1].toLowerCase();
-                const tagSet = tagMap[tagName];
-                const closeTag = `</${tagName}>`;
-                const closeIndex = sourceText.indexOf(closeTag, i + tagMatch[0].length);
-
-                if (closeIndex !== -1) {
-                    if (currentText) {
-                        spans.push({text: currentText, bold, italic, strikethrough, underline, fontColor: null, bgColor: null});
-                        currentText = "";
-                    }
-                    const tagContent = sourceText.slice(i + tagMatch[0].length, closeIndex);
-                    const innerContents = enableMarkdown(tagContent, {allowHeading: false, isHtmlMode, setHighlighterTags, globalFontSize});
-
-                    innerContents.forEach((innerContent) => {
-                        if (innerContent.fontFamily || innerContent.fontSize) {
-                            spans.push(innerContent);
-                        } else {
-                            spans.push({
-                                text: innerContent.text,
-                                bold: innerContent.bold,
-                                italic: innerContent.italic,
-                                strikethrough: innerContent.strikethrough,
-                                underline: innerContent.underline,
-                                fontColor: tagSet.useTagFontColor ? tagSet.fontColor : innerContent.fontColor || null,
-                                bgColor: tagSet.useTagBgColor ? tagSet.bgColor : innerContent.bgColor || null,
-                                fontFamily: tagSet.fontFamily || null,
-                                htmlFontFamily: tagSet.htmlFontFamily || null,
-                                fontSize: tagSet.useTagFontSize ? tagSet.fontSize || null : null,
-                                strokeWidth: tagSet.strokeWidth || null,
-                            });
-                        }
-                    });
-
-                    i = closeIndex + closeTag.length;
-                    continue;
-                }
-            }
-        }
-
-        if (quotePairs[sourceText[i]]) {
-            const openChar = sourceText[i];
-            const closeChar = quotePairs[openChar];
-            const closeIndex = sourceText.indexOf(closeChar, i + 1);
-            if (closeIndex !== -1) {
-                if (currentText) {
-                    spans.push({text: currentText, bold, italic, strikethrough, underline, fontColor: null, bgColor: null, fontFamily: null});
-                    currentText = "";
-                }
-                const innerText = sourceText.slice(i + 1, closeIndex);
-                const innerSpans = enableMarkdown(innerText, {allowHeading: false, isHtmlMode, setHighlighterTags, globalFontSize});
-
-                spans.push({text: openChar, bold, italic, strikethrough, underline, fontColor: null, bgColor: null, fontFamily: null, quote: true});
-                innerSpans.forEach((innerSpan) => spans.push({...innerSpan, quote: true}));
-                spans.push({text: closeChar, bold, italic, strikethrough, underline, fontColor: null, bgColor: null, fontFamily: null, quote: true});
-
-                i = closeIndex + 1;
-                continue;
-            }
-        }
-        if (sourceText.slice(i, i + 3) === "***") {
-            if (currentText) spans.push({text: currentText, bold, italic, strikethrough, underline, fontColor: null, bgColor: null, fontFamily: null});
-            bold = !bold;
-            italic = !italic;
-            currentText = "";
-            i += 3;
-        } else if (sourceText.slice(i, i + 2) === "**") {
-            if (currentText) spans.push({text: currentText, bold, italic, strikethrough, underline, fontColor: null, bgColor: null, fontFamily: null});
-            bold = !bold;
-            currentText = "";
-            i += 2;
-        } else if (sourceText.slice(i, i + 2) === "__") {
-            if (currentText) spans.push({text: currentText, bold, italic, strikethrough, underline, fontColor: null, bgColor: null, fontFamily: null});
-            underline = !underline;
-            currentText = "";
-            i += 2;
-        } else if (sourceText.slice(i, i + 2) === "~~") {
-            if (currentText) spans.push({text: currentText, bold, italic, strikethrough, underline, fontColor: null, bgColor: null, fontFamily: null});
-            strikethrough = !strikethrough;
-            currentText = "";
-            i += 2;
-        } else if (sourceText[i] === "*" && (i + 1 >= sourceText.length || sourceText[i + 1] !== "*")) {
-            if (currentText) spans.push({text: currentText, bold, italic, strikethrough, underline, fontColor: null, bgColor: null, fontFamily: null});
-            italic = !italic;
-            currentText = "";
-            i++;
-        } else {
-            currentText += sourceText[i];
-            i++;
-        }
-    }
-
-    if (currentText) spans.push({text: currentText, bold, italic, strikethrough, underline, fontColor: null, bgColor: null, fontFamily: null});
-    if (headingSizeBonus > 0) {
-        return spans.map((span) => ({
-            ...span,
-            fontSize: (parseInt(span.fontSize, 10) || globalFontSize) + headingSizeBonus,
-        }));
-    }
-    return spans;
+    return applyHighlightMarks(parseMarkdownSpans(sourceText, plain.length - sourceText.length), marks).map((span) => ({
+        ...span,
+        start: span.start + offset,
+        ...(headingSizeBonus > 0 ? {fontSize: (parseInt(span.fontSize, 10) || globalFontSize) + headingSizeBonus} : {}),
+    }));
 }
 
 export function escapeHTML(text = "") {

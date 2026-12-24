@@ -1,5 +1,7 @@
 import {setupMobileEditor} from "./modules/mobile-ui.js";
-import {escapeRegExp, replaceWordsWithRules} from "./modules/replace-words.js";
+import {escapeRegExp, mapReplacedWords} from "./modules/replace-words.js";
+import {carryHighlights, findMark, forEachHighlightRun, parseHighlights, serializeHighlights} from "./modules/highlight-text.js";
+import {setupPreviewHighlighter} from "./modules/preview-highlight.js";
 import {generateTextImage as renderTextImageCanvas, revokePreviewObjectURLs, wrappingTexts as wrapTextChunks} from "./modules/canvas-renderer.js";
 import {createHTMLSnippet as buildHTMLSnippet, generateHTMLPreview as buildHTMLPreview} from "./modules/html-export.js";
 
@@ -145,8 +147,8 @@ const defaultSettings = {
     blockquoteBorderColor: "#000000",
     strokeWidth: "0",
     lineBreak: "byWord",
-    selectedBackgroundImage: `${extensionFolderPath}/default-backgrounds/bg40.png`,
-    selectedBackgroundImageHtml: `${extensionFolderPath}/default-backgrounds/bg40.png`,
+    selectedBackgroundImage: `${extensionFolderPath}/default-backgrounds/bg40.webp`,
+    selectedBackgroundImageHtml: `${extensionFolderPath}/default-backgrounds/bg40.webp`,
     useBackgroundColor: false,
     backgroundColor: "#ffffff",
     useSecondBackgroundColor: false,
@@ -1679,12 +1681,15 @@ async function loadBG() {
                 const isSelected = selectedBackground === bgPath;
                 return `
         <div class="bg-image-item ${isSelected ? "selected" : ""}" data-path="${bgPath}">
-          <img src="${bgPath}" alt="${bg}" loading="lazy" decoding="async" />
+          <img src="${extensionFolderPath}/default-backgrounds/thumbs/${bg}" alt="${bg}" loading="lazy" decoding="async" />
         </div>
       `;
             })
             .join("");
         gallery.html(galleryHtml);
+        gallery.find("img").one("error", function () {
+            this.src = $(this).parent().data("path");
+        });
         $(".bg-image-item").on("click", selectCanvasBG);
     } catch (e) {
         console.warn("[txt-to-img] 배경 목록 로드 실패:", e);
@@ -1983,12 +1988,18 @@ function unitControl(event) {
     debouncedSaveSettings();
     refreshPreview();
 }
-function replaceWords(inputText) {
+function getReplacedText(inputText) {
     const settings = extension_settings[extensionName];
-    return replaceWordsWithRules(inputText, getReplaceRules(), {
+    const {plain, marks} = parseHighlights(inputText, getUsableHighlightTags());
+    const {text, starts, ends} = mapReplacedWords(plain, getReplaceRules(), {
         letterCase: !!settings.letterCase,
         unitControl: !!settings.unitControl,
     });
+    const nextMarks = starts.map((start, index) => findMark(marks, start, ends[index]));
+    return {plain: text, starts, ends, tagged: serializeHighlights(text, nextMarks)};
+}
+function replaceWords(inputText) {
+    return getReplacedText(inputText).tagged;
 }
 
 // 텍스트 커스텀
@@ -2334,7 +2345,7 @@ function setupPreviewCarousel() {
     let swipeStartY = null;
     const stageSelector = ".tti-preview-stage";
     $(document).on("pointerdown", stageSelector, function (event) {
-        if ($(event.target).closest(".tti-preview-arrow, .download-btn, .html-render-preview").length) return;
+        if ($(event.target).closest(".tti-preview-arrow, .download-btn, .html-render-preview").length || previewHighlighter?.isActive()) return;
         swipeStartX = event.clientX;
         swipeStartY = event.clientY;
     });
@@ -2352,12 +2363,17 @@ function setupPreviewCarousel() {
         setPreviewIndex(previewIndex + (dx < 0 ? 1 : -1));
     });
 }
+let previewHighlighter = null;
+let renderedPreviewKey = null;
+let renderedChunkKeys = [];
 let previewRenderGeneration = 0;
 let lastPreviewReadyPromise = Promise.resolve();
 function renderPreviewContent() {
     const mobileScroll = document.querySelector(".tti-mobile-ready .tti-mobile-scroll");
     const mobileScrollTop = mobileScroll?.scrollTop;
     const chunks = getPreviewChunks();
+    renderedPreviewKey = getPreviewKey();
+    renderedChunkKeys = chunks.map((chunk) => JSON.stringify(chunk));
     const keepIndex = previewIndex;
     const generation = ++previewRenderGeneration;
     revokePreviewObjectURLs();
@@ -2381,6 +2397,102 @@ function renderPreviewContent() {
     }
     lastPreviewReadyPromise = Promise.all(readyPromises);
     return lastPreviewReadyPromise;
+}
+function getPreviewKey() {
+    const pages = isHtmlModeEnabled() ? htmlPages : [$("#text_to_image").val()];
+    return JSON.stringify([isHtmlModeEnabled(), ...pages.map((page) => parseHighlights(page, getUsableHighlightTags()).plain)]);
+}
+function getPreviewScroller() {
+    const item = document.querySelector("#image_preview_container .image-preview-item.current");
+    return item?.querySelector(".html-render-preview") || item?.querySelector(".tti-image-scroll");
+}
+async function repaintPreview() {
+    const scrollTops = [getPreviewScroller(), ...document.querySelectorAll("#image_preview_container .tti-content")].map((node) => node?.scrollTop || 0);
+    if (isHtmlModeEnabled()) {
+        renderPreviewContent();
+    } else {
+        const container = document.getElementById("image_preview_container");
+        const previous = Array.from(container.children);
+        const generation = ++previewRenderGeneration;
+        const chunks = getPreviewChunks();
+        const chunkKeys = chunks.map((chunk) => JSON.stringify(chunk));
+        const items = chunks.map((chunk, index) => {
+            const reusable = chunkKeys[index] === renderedChunkKeys[index] && previous[index]?.querySelector("img")?.naturalWidth;
+            return reusable ? $(previous[index]) : generateTextImage(chunk, index, generation);
+        });
+        const fresh = items.filter(($item, index) => $item[0] !== previous[index]);
+        await Promise.all(fresh.map(($item) => $item.data("ttiReady")));
+        const decoded = Promise.all(fresh.map(($item) => $item.find("img")[0].decode().catch(() => {})));
+        await Promise.race([decoded, new Promise((resolve) => setTimeout(resolve, 400))]);
+        if (generation === previewRenderGeneration) {
+            const kept = new Set(items.map(($item) => $item[0]));
+            const removed = previous.filter((item) => !kept.has(item));
+            revokePreviewObjectURLs(removed.map((item) => item.querySelector("img")?.src));
+            $(removed).remove();
+            items.forEach(($item, index) => {
+                if (container.children[index] !== $item[0]) container.insertBefore($item[0], container.children[index] || null);
+            });
+            renderedPreviewKey = getPreviewKey();
+            renderedChunkKeys = chunkKeys;
+            updatePreviewDownloadAllButton(items.length);
+            setPreviewIndex(previewIndex);
+        }
+    }
+    [getPreviewScroller(), ...document.querySelectorAll("#image_preview_container .tti-content")].forEach((node, index) => {
+        if (node && scrollTops[index]) node.scrollTop = scrollTops[index];
+    });
+}
+function selectPreviewPage(panelIndex) {
+    if (!isHtmlModeEnabled()) return;
+    const pageIndexes = htmlPages.map((_, index) => index).filter((index) => index === 0 || String(htmlPages[index] || "").trim().length > 0);
+    const pageIndex = pageIndexes[panelIndex] ?? 0;
+    if (pageIndex !== activeHtmlPageIndex) switchHtmlPage(pageIndex, {skipPreview: true});
+}
+async function changePreviewHighlights(panelIndex, update) {
+    selectPreviewPage(panelIndex);
+    if (!changeHighlights(update)) return;
+    syncActiveHtmlPageFromInput();
+    updateTextLengthBadge();
+    await repaintPreview();
+}
+function setupPreviewPen() {
+    previewHighlighter = setupPreviewHighlighter({
+        getPens: () => getUsableHighlightTags().map((tag) => ({name: tag.name, label: tag.label || tag.name, color: getHighlightSwatch(tag)})),
+        getActivePen: () => (getHighlightTag(recentHighlightTagName) || getUsableHighlightTags()[0])?.name,
+        setActivePen: (tagName) => {
+            recentHighlightTagName = tagName;
+            renderFloatingHighlightPalette();
+        },
+        prepare: () => {
+            ensureFloatingHighlightTags();
+            renderFloatingHighlightPalette();
+        },
+        getRenderedText: (panelIndex) => {
+            syncActiveHtmlPageFromInput();
+            if (renderedPreviewKey !== getPreviewKey()) return null;
+            selectPreviewPage(panelIndex);
+            return getReplacedText($("#text_to_image").val());
+        },
+        paint: (panelIndex, start, end, tagName) => changePreviewHighlights(panelIndex, (marks) => marks.fill(tagName ? getHighlightTag(tagName) : null, start, end)),
+        eraseAt: (panelIndex, start, end) =>
+            changePreviewHighlights(panelIndex, (marks) => {
+                const name = findMark(marks, start, end)?.name;
+                if (!name) return;
+                let from = start;
+                while (marks[from]?.name !== name) from++;
+                let to = from;
+                while (marks[from - 1]?.name === name) from--;
+                while (marks[to]?.name === name) to++;
+                marks.fill(null, from, to);
+            }),
+        canUndo: canUndoHighlight,
+        undo: async () => {
+            if (!undoHighlight()) return;
+            syncActiveHtmlPageFromInput();
+            updateTextLengthBadge();
+            await repaintPreview();
+        },
+    });
 }
 const _debouncedRender = debounce(async () => {
     if (isPreviewEditing()) {
@@ -2982,14 +3094,17 @@ function setupCompositeControls() {
 /* =========================================================
     UI: 내용 편집 하단 패널
 ========================================================= */
+function getPlainTextLength(text) {
+    return parseHighlights(text, getUsableHighlightTags()).plain.length;
+}
 function updateTextLengthBadge() {
     syncActiveHtmlPageFromInput();
     if (isHtmlModeEnabled() && htmlPages.length > 1) {
-        const totalLength = htmlPages.reduce((sum, page) => sum + String(page || "").length, 0);
+        const totalLength = htmlPages.reduce((sum, page) => sum + getPlainTextLength(page), 0);
         $("#tti_text_length_badge").text(`${totalLength.toLocaleString()}자 · ${htmlPages.length}p`);
         return;
     }
-    const length = ($("#text_to_image").val() || "").length;
+    const length = getPlainTextLength($("#text_to_image").val());
     $("#tti_text_length_badge").text(`${length.toLocaleString()}자`);
 }
 function openTextModal() {
@@ -3114,23 +3229,16 @@ function createEditorHighlight(tagName) {
     return span;
 }
 function appendEditorTextWithHighlights(container, source) {
-    const tags = getUsableHighlightTags();
-    if (!tags.length) {
-        container.append(document.createTextNode(source));
-        return;
-    }
-    const names = tags.map((tag) => escapeRegExp(tag.name)).join("|");
-    const pattern = new RegExp(`<(${names})>([\\s\\S]*?)<\\/\\1>`, "gi");
-    let cursor = 0;
-    let match;
-    while ((match = pattern.exec(source)) !== null) {
-        if (match.index > cursor) container.append(document.createTextNode(source.slice(cursor, match.index)));
-        const span = createEditorHighlight(match[1]);
-        appendEditorTextWithHighlights(span, match[2]);
+    const {plain, marks} = parseHighlights(source, getUsableHighlightTags());
+    forEachHighlightRun(plain, marks, (text, mark) => {
+        if (!mark) {
+            container.append(document.createTextNode(text));
+            return;
+        }
+        const span = createEditorHighlight(mark.name);
+        span.append(document.createTextNode(text));
         container.append(span);
-        cursor = match.index + match[0].length;
-    }
-    if (cursor < source.length) container.append(document.createTextNode(source.slice(cursor)));
+    });
 }
 function syncRichEditorFromSource() {
     const editor = document.getElementById("tti_rich_text_editor");
@@ -3146,35 +3254,43 @@ function isFillerBR(element) {
     if (parent.id === "tti_rich_text_editor") return !element.nextSibling;
     return (parent.tagName === "DIV" || parent.tagName === "P") && parent.childNodes.length === 1;
 }
-function serializeRichEditorNode(node) {
-    if (node.nodeType === Node.TEXT_NODE) return node.nodeValue || "";
-    if (node.nodeType !== Node.ELEMENT_NODE) return "";
-    const element = /** @type {HTMLElement} */ (node);
-    if (element.tagName === "BR") return isFillerBR(element) ? "" : "\n";
-    const content = Array.from(element.childNodes).map(serializeRichEditorNode).join("");
-    if (element.classList.contains("tti-editor-highlight")) {
-        const tagName = element.dataset.tag;
-        return tagName ?
-                stripHighlightTags(content)
-                    .split("\n")
-                    .map((line) => (line ? `<${tagName}>${line}</${tagName}>` : ""))
-                    .join("\n")
-            :   content;
-    }
-    if (element.tagName === "DIV" || element.tagName === "P") return `${element.previousSibling ? "\n" : ""}${content}`;
-    return content;
+function readRichEditor() {
+    const starts = new Map();
+    const ends = new Map();
+    const marks = [];
+    let plain = "";
+    const add = (text, mark) => {
+        plain += text;
+        for (let i = 0; i < text.length; i++) marks.push(mark);
+    };
+    const visit = (node, mark) => {
+        starts.set(node, plain.length);
+        if (node.nodeType === Node.TEXT_NODE) {
+            add(node.nodeValue || "", mark);
+        } else if (node.tagName === "BR") {
+            if (!isFillerBR(node)) add("\n", null);
+        } else if (node.nodeType === Node.ELEMENT_NODE) {
+            if ((node.tagName === "DIV" || node.tagName === "P") && node.previousSibling) add("\n", null);
+            starts.set(node, plain.length);
+            const tagName = node.classList.contains("tti-editor-highlight") ? node.dataset.tag : "";
+            const nextMark = tagName ? getHighlightTag(tagName) || {name: tagName} : mark;
+            node.childNodes.forEach((child) => visit(child, nextMark));
+        }
+        ends.set(node, plain.length);
+    };
+    const editor = document.getElementById("tti_rich_text_editor");
+    editor?.childNodes.forEach((child) => visit(child, null));
+    const offsetOf = (container, offset) => {
+        if (container.nodeType === Node.TEXT_NODE) return (starts.get(container) ?? 0) + offset;
+        const next = container.childNodes[offset];
+        if (next) return starts.get(next) ?? 0;
+        return container === editor ? plain.length : (ends.get(container) ?? 0);
+    };
+    return {plain, marks, offsetOf};
 }
 function syncSourceFromRichEditor() {
-    const editor = document.getElementById("tti_rich_text_editor");
-    if (!editor) return;
-    const source = Array.from(editor.childNodes).map(serializeRichEditorNode).join("");
-    $("#text_to_image").val(source).trigger("input");
-}
-function unwrapEditorHighlights(root) {
-    if (root.nodeType === Node.ELEMENT_NODE && root.classList?.contains("tti-editor-highlight")) {
-        root.replaceWith(...Array.from(root.childNodes));
-    }
-    root.querySelectorAll?.(".tti-editor-highlight").forEach((span) => span.replaceWith(...Array.from(span.childNodes)));
+    const {plain, marks} = readRichEditor();
+    $("#text_to_image").val(serializeHighlights(plain, marks)).trigger("input");
 }
 function richRangeIsValid(range) {
     const editor = document.getElementById("tti_rich_text_editor");
@@ -3189,8 +3305,16 @@ function getCurrentRichRange() {
     return richRangeIsValid(savedRichEditorRange) ? savedRichEditorRange.cloneRange() : null;
 }
 function selectionTouchesHighlight(range) {
-    const editor = document.getElementById("tti_rich_text_editor");
-    return !!editor && Array.from(editor.querySelectorAll(".tti-editor-highlight")).some((span) => range.intersectsNode(span));
+    const {marks, offsetOf} = readRichEditor();
+    return !!findMark(marks, offsetOf(range.startContainer, range.startOffset), offsetOf(range.endContainer, range.endOffset));
+}
+function getCaretHighlightRange(caret) {
+    const node = caret?.collapsed ? caret.startContainer : null;
+    const span = (node?.nodeType === Node.TEXT_NODE ? node.parentElement : node)?.closest?.("#tti_rich_text_editor .tti-editor-highlight");
+    if (!span) return null;
+    const range = document.createRange();
+    range.selectNodeContents(span);
+    return range;
 }
 let pressingHighlightMenu = false;
 
@@ -3206,62 +3330,56 @@ function hideFloatingHighlightMenu() {
     $("#tti_editor_highlight_menu").removeClass("has-selection");
     $("#tti_highlight_remove").hide();
 }
-function splitEditorHighlightAtMarker(marker) {
-    let wrapper = marker.parentElement?.closest(".tti-editor-highlight");
-    while (wrapper) {
-        const right = wrapper.cloneNode(false);
-        while (marker.nextSibling) right.append(marker.nextSibling);
-        wrapper.after(marker);
-        if (right.hasChildNodes()) marker.after(right);
-        if (!wrapper.hasChildNodes()) wrapper.remove();
-        wrapper = marker.parentElement?.closest(".tti-editor-highlight");
-    }
+let highlightHistory = [];
+function changeHighlights(update) {
+    const before = String($("#text_to_image").val() || "");
+    const {plain, marks} = parseHighlights(before, getUsableHighlightTags());
+    update(marks, plain);
+    const after = serializeHighlights(plain, marks);
+    if (after === serializeHighlights(plain, parseHighlights(before, getUsableHighlightTags()).marks)) return false;
+    captureHtmlPagesUndoState();
+    highlightHistory = [...highlightHistory.slice(-49), {page: activeHtmlPageIndex, before, after}];
+    $("#text_to_image").val(after);
+    return true;
+}
+function canUndoHighlight() {
+    const last = highlightHistory[highlightHistory.length - 1];
+    return !!last && last.page === activeHtmlPageIndex && last.after === $("#text_to_image").val();
+}
+function undoHighlight() {
+    if (!canUndoHighlight()) return false;
+    $("#text_to_image").val(highlightHistory.pop().before);
+    return true;
+}
+function rebuildRichEditor() {
+    const editor = document.getElementById("tti_rich_text_editor");
+    const scrollTop = editor?.scrollTop || 0;
+    syncRichEditorFromSource();
+    if (editor) editor.scrollTop = scrollTop;
+    $("#text_to_image").trigger("input");
 }
 function replaceRichRangeHighlight(tagName = null) {
     const range = getCurrentRichRange();
     if (!range) return false;
-    const startMarker = document.createElement("i");
-    const endMarker = document.createElement("i");
-    startMarker.className = "tti-editor-range-marker";
-    endMarker.className = "tti-editor-range-marker";
-    const endRange = range.cloneRange();
-    endRange.collapse(false);
-    endRange.insertNode(endMarker);
-    const startRange = range.cloneRange();
-    startRange.collapse(true);
-    startRange.insertNode(startMarker);
-    splitEditorHighlightAtMarker(startMarker);
-    splitEditorHighlightAtMarker(endMarker);
-
-    const cleanRange = document.createRange();
-    cleanRange.setStartAfter(startMarker);
-    cleanRange.setEndBefore(endMarker);
-    const fragment = cleanRange.extractContents();
-    unwrapEditorHighlights(fragment);
-    if (tagName) {
-        const span = createEditorHighlight(tagName);
-        span.append(fragment);
-        cleanRange.insertNode(span);
-    } else {
-        cleanRange.insertNode(fragment);
-    }
-    startMarker.remove();
-    endMarker.remove();
-    document.getElementById("tti_rich_text_editor")?.normalize();
+    const {offsetOf} = readRichEditor();
+    const start = offsetOf(range.startContainer, range.startOffset);
+    const end = offsetOf(range.endContainer, range.endOffset);
+    if (start === end) return false;
+    syncSourceFromRichEditor();
+    changeHighlights((marks) => marks.fill(tagName ? getHighlightTag(tagName) : null, start, end));
+    rebuildRichEditor();
     return true;
 }
 function applyFloatingHighlight(tagName) {
     const tag = getHighlightTag(tagName || recentHighlightTagName) || getUsableHighlightTags()[0];
     if (!tag || !replaceRichRangeHighlight(tag.name)) return;
     recentHighlightTagName = tag.name;
-    syncSourceFromRichEditor();
     renderFloatingHighlightPalette();
     window.getSelection()?.removeAllRanges();
     hideFloatingHighlightMenu();
 }
 function removeFloatingHighlight() {
     if (!replaceRichRangeHighlight()) return;
-    syncSourceFromRichEditor();
     window.getSelection()?.removeAllRanges();
     hideFloatingHighlightMenu();
 }
@@ -3290,7 +3408,8 @@ function setupRichTextHighlighter() {
         if (pressingHighlightMenu || !$("#tti_text_modal_backdrop").hasClass("open")) return;
         const selection = window.getSelection();
         const range = selection?.rangeCount ? selection.getRangeAt(0) : null;
-        if (richRangeIsValid(range)) showFloatingHighlightMenu(range);
+        const target = richRangeIsValid(range) ? range : getCaretHighlightRange(range);
+        if (target) showFloatingHighlightMenu(target);
         else hideFloatingHighlightMenu();
     };
     let highlightSelectionFrame = null;
@@ -3326,14 +3445,17 @@ function setupRichTextHighlighter() {
             syncSourceFromRichEditor();
         }
     });
-    $(document).on("click", "#tti_rich_text_editor .tti-editor-highlight", function () {
-        const selection = window.getSelection();
-        if (selection && !selection.isCollapsed) return;
-        const range = document.createRange();
-        range.selectNodeContents(this);
-        selection?.removeAllRanges();
-        selection?.addRange(range);
-        showFloatingHighlightMenu(range);
+    $(document).on("keydown", function (event) {
+        const isUndo = (event.ctrlKey || event.metaKey) && !event.shiftKey && event.originalEvent?.code === "KeyZ";
+        if (!isUndo) return;
+        if ($("#tti_text_modal_backdrop").hasClass("open")) {
+            if (!undoHighlight()) return;
+            event.preventDefault();
+            rebuildRichEditor();
+        } else if (previewHighlighter?.isActive() && !isPreviewEditing() && canUndoHighlight()) {
+            event.preventDefault();
+            previewHighlighter.undo();
+        }
     });
     $(document).on("click", "#tti_highlight_remove", removeFloatingHighlight);
     $(document).on("click", "#tti_highlight_palette button", function () {
@@ -3477,6 +3599,7 @@ function highlighterTags() {
     const addBtn = $('<button class="add-tag-btn buttons"><i class="fa-solid fa-plus"></i> 형광펜 추가</button>');
     highlightContainer.append(addBtn);
     renderPenBar();
+    previewHighlighter?.sync();
     applyHtmlModeUIState();
     installBasicColorPalettes();
 }
@@ -3537,8 +3660,20 @@ function ensureHighlightTagNames() {
         if (tag.useTagFontSize === undefined) tag.useTagFontSize = false;
     });
 }
+function removeHighlightTagFromPages(tagName) {
+    syncActiveHtmlPageFromInput();
+    htmlPages = htmlPages.map((page) => {
+        const {plain, marks} = parseHighlights(page, [...getUsableHighlightTags(), {name: tagName}]);
+        return serializeHighlights(
+            plain,
+            marks.map((mark) => (mark?.name === tagName ? null : mark)),
+        );
+    });
+    $("#text_to_image").val(htmlPages[activeHtmlPageIndex] || "");
+}
 function deleteHighlightTag(index) {
-    extension_settings[extensionName].setHighlighterTags.splice(index, 1);
+    const [removed] = extension_settings[extensionName].setHighlighterTags.splice(index, 1);
+    if (removed?.name) removeHighlightTagFromPages(removed.name);
     $("#tti_pen_settings_backdrop").removeClass("open");
     $("#tti_pen_settings_body").empty();
     highlighterTags();
@@ -3814,6 +3949,7 @@ jQuery(() => {
         setupModals();
         setupRichTextHighlighter();
         setupPreviewCarousel();
+        setupPreviewPen();
         initSettings();
         presetUI();
         presetBackupSys();
@@ -3917,6 +4053,12 @@ function bindingFunctions() {
 }
 
 function organizeDialogueText(rawText) {
+    if (!rawText) return rawText;
+    const {plain, marks} = parseHighlights(rawText, getUsableHighlightTags());
+    const organized = organizePlainDialogue(plain);
+    return serializeHighlights(organized, carryHighlights(plain, marks, organized));
+}
+function organizePlainDialogue(rawText) {
     if (!rawText) return rawText;
 
     const INVISIBLE_RE = /[\u200B-\u200D\uFEFF\u00A0]/g;

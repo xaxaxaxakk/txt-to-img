@@ -32,7 +32,7 @@
             visibility 0s;
     }
     .tti-mobile-ready[data-mobile-sheet="expanded"] .tti-editor-controls {
-        height: 82%;
+        height: calc(100% - 10px);
         transition:
             height 0.22s cubic-bezier(0.2, 0.8, 0.3, 1),
             visibility 0s;
@@ -216,12 +216,8 @@
     .tti-mobile-ready .tti-mobile-scroll > .tti-primary-actions,
     .tti-mobile-ready .tti-mobile-scroll > .preset-section,
     .tti-mobile-ready .tti-mobile-scroll > .tti-sb-section,
-    .tti-mobile-ready .tti-mobile-scroll > .background-picker,
     .tti-mobile-ready .tti-mobile-scroll > .tab-container {
         display: none;
-    }
-    .tti-mobile-ready[data-mobile-category="background"] .tti-mobile-scroll > .background-picker {
-        display: grid;
     }
     .tti-mobile-ready .tti-primary-button-row {
         display: none;
@@ -248,10 +244,46 @@
     .tti-mobile-ready[data-mobile-category="other"] .tti-mobile-scroll > .tti-sb-section {
         display: block;
     }
+    .tti-mobile-ready[data-mobile-category="background"] .tab-container,
     .tti-mobile-ready[data-mobile-category="other"] .tab-container {
         display: grid;
         grid-template-columns: repeat(2, 1fr);
     }
+    .tti-mobile-ready[data-mobile-category="background"] .tab-container {
+        position: sticky;
+        top: 0;
+        z-index: 1;
+        padding-block: 8px;
+        grid-template-columns: repeat(3, 1fr);
+    }
+    .tti-mobile-ready .tab-btn .tti-pc-only {
+        display: none;
+    }
+    .tti-mobile-ready .tab-btn .tti-mobile-only {
+        display: inline;
+    }
+    .tti-mobile-ready[data-mobile-category="background"] .tab-btn {
+        display: grid;
+        grid-auto-flow: column;
+        justify-content: center;
+        min-height: 40px;
+        gap: 7px;
+    }
+    .tti-mobile-ready .background-picker {
+        padding: 10px 14px;
+    }
+    .tti-mobile-ready .background-scroll {
+        --bg-row: 62px;
+        max-height: none;
+        grid-template-columns: repeat(auto-fill, minmax(60px, 1fr));
+        overflow: visible;
+    }
+    .tti-mobile-ready #background > .tti-control-section {
+        padding-block: 10px;
+    }
+    .tti-mobile-ready[data-mobile-category="background"] .tab-container:has([data-tab="image-style"].sb-mode-hidden),
+    .tti-mobile-ready[data-mobile-category="background"] .tab-btn:not([data-tab^="background"], [data-tab="image-style"]),
+    .tti-mobile-ready[data-mobile-category="other"] .tab-btn[data-tab="background-image"],
     .tti-mobile-ready[data-mobile-category="other"] .tab-btn[data-tab="image-style"],
     .tti-mobile-ready[data-mobile-category="other"] .tab-btn[data-tab="text-style"],
     .tti-mobile-ready[data-mobile-category="other"] .tab-btn[data-tab="background"] {
@@ -302,11 +334,60 @@
         outline: 2px solid var(--ui-accent);
         outline-offset: -2px;
     }
+    #tti_text_modal_backdrop {
+        top: var(--tti-vvt, 0px);
+        bottom: auto;
+    }
     #tti_text_modal_backdrop .tti-bottom-sheet {
-        max-height: min(92dvh, calc(var(--tti-vvh, 100dvh) - 16px));
+        width: 100% !important;
+        height: 100%;
+        max-height: none;
+        padding-top: env(safe-area-inset-top);
+        border: 0 !important;
+        border-radius: 0;
+        box-shadow: none;
+    }
+    #tti_text_modal_backdrop .tti-bottom-sheet > * {
+        flex-shrink: 0;
+    }
+    #tti_text_modal_backdrop .tti-bottom-sheet > header {
+        align-items: center;
+        margin-bottom: 4px;
+        padding: 10px 0 8px;
+    }
+    #tti_text_modal_backdrop .tti-bottom-sheet > header > div {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        column-gap: 8px;
+    }
+    #tti_text_modal_backdrop .tti-bottom-sheet > header small {
+        flex: 1 0 100%;
+    }
+    #tti_text_modal_backdrop .tti-bottom-sheet > header #tti_text_length_badge {
+        margin-top: 0;
     }
     #tti_text_modal_backdrop .tti-rich-text-editor {
-        height: min(38dvh, 320px);
-        min-height: 150px;
+        flex: 1 0 160px;
+        height: auto;
+        min-height: 0;
+    }
+    #tti_text_modal_backdrop .text-field-buttons {
+        flex-wrap: nowrap;
+    }
+    #tti_text_modal_backdrop .text-field-buttons .buttons,
+    #tti_text_modal_backdrop .text-field-buttons #tti_open_replace_modal {
+        flex: 1 1 0;
+        min-height: 40px;
+        padding-inline: 6px;
+        white-space: nowrap;
+    }
+    #tti_text_modal_backdrop .tti-bottom-sheet > footer {
+        margin-top: 0;
+        padding: 10px 0;
+    }
+    #tti_text_modal_backdrop.tti-keyboard-open .text-field-top-buttons,
+    #tti_text_modal_backdrop.tti-keyboard-open .text-field-buttons {
+        display: none;
     }
 }
